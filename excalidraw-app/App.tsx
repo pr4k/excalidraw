@@ -185,10 +185,20 @@ let isSelfEmbedding = false;
 
 if (window.self !== window.top) {
   try {
-    const parentUrl = new URL(document.referrer);
     const currentUrl = new URL(window.location.href);
-    if (parentUrl.origin === currentUrl.origin) {
-      isSelfEmbedding = true;
+    // We intentionally embed this editor as an iframe (OrganiseWise / NotesWise),
+    // addressed by `documentId`/`collaborationMode`. The original self-embedding
+    // guard misfires here: in-iframe navigation makes `document.referrer` our own
+    // origin, which would wrongly show the "I'm not a pretzel!" screen. Only treat
+    // it as accidental self-embedding when there's no legitimate embed intent.
+    const isIntentionalEmbed =
+      currentUrl.searchParams.has("documentId") ||
+      currentUrl.searchParams.get("collaborationMode") === "true";
+    if (!isIntentionalEmbed) {
+      const parentUrl = new URL(document.referrer);
+      if (parentUrl.origin === currentUrl.origin) {
+        isSelfEmbedding = true;
+      }
     }
   } catch (error) {
     // ignore
@@ -519,6 +529,11 @@ const ExcalidrawWrapper = () => {
     ) => {
       if (!data.scene) {
         return;
+      }
+      // Files persisted in the backend scene already carry their public blob URL
+      // as the dataURL, so render them directly instead of relying on Firebase.
+      if (data.scene.files && Object.keys(data.scene.files).length > 0) {
+        excalidrawAPI.addFiles(Object.values(data.scene.files));
       }
       if (collabAPI?.isCollaborating()) {
         if (data.scene.elements) {

@@ -22,7 +22,6 @@ import { decryptData } from "@excalidraw/excalidraw/data/encryption";
 import { getVisibleSceneBounds } from "@excalidraw/element";
 import { newElementWith } from "@excalidraw/element";
 import { isImageElement, isInitializedImageElement } from "@excalidraw/element";
-import { AbortError } from "@excalidraw/excalidraw/errors";
 import { t } from "@excalidraw/excalidraw/i18n";
 import { withBatchedUpdates } from "@excalidraw/excalidraw/reactUtils";
 
@@ -52,8 +51,6 @@ import type { Mutable, ValueOf } from "@excalidraw/common/utility-types";
 import { appJotaiStore, atom } from "../app-jotai";
 import {
   CURSOR_SYNC_TIMEOUT,
-  FILE_UPLOAD_MAX_BYTES,
-  FIREBASE_STORAGE_PREFIXES,
   INITIAL_SCENE_UPDATE_TIMEOUT,
   LOAD_IMAGES_TIMEOUT,
   WS_SUBTYPES,
@@ -66,16 +63,14 @@ import {
   getSyncableElements,
 } from "../data";
 import {
-  encodeFilesForUpload,
-  FileManager,
-  updateStaleImageStatuses,
-} from "../data/FileManager";
+  uploadImageToBlob,
+  getImageFilesFromBackend,
+} from "../data/blobStorage";
+import { FileManager, updateStaleImageStatuses } from "../data/FileManager";
 import { LocalData } from "../data/LocalData";
 import {
   isSavedToFirebase,
-  loadFilesFromFirebase,
   loadFromFirebase,
-  saveFilesToFirebase,
   saveToFirebase,
 } from "../data/firebase";
 import {
@@ -148,52 +143,52 @@ class Collab extends PureComponent<CollabProps, CollabState> {
       activeRoomLink: null,
     };
     this.portal = new Portal(this);
+    // Whiteboard images are stored in Azure blob storage (via the OrganiseWise
+    // backend) rather than Firebase: the self-host can't write to Excalidraw's
+    // public Firebase project, so Firebase uploads failed and pasted images
+    // vanished on reload. Uploaded images are persisted as public URLs in the
+    // board's scene JSON; see data/blobStorage.ts.
     this.fileManager = new FileManager({
       getFiles: async (fileIds) => {
-        const { roomId, roomKey } = this.portal;
-        if (!roomId || !roomKey) {
-          throw new AbortError();
+        const documentId = (window as any).currentDocumentId;
+        if (!documentId) {
+          return { loadedFiles: [], erroredFiles: new Map() };
         }
-
-        return loadFilesFromFirebase(`files/rooms/${roomId}`, roomKey, fileIds);
+        return getImageFilesFromBackend(documentId, fileIds);
       },
       saveFiles: async ({ addedFiles }) => {
-        const { roomId, roomKey } = this.portal;
-        if (!roomId || !roomKey) {
-          throw new AbortError();
+        const documentId = (window as any).currentDocumentId;
+        const savedFiles = new Map<FileId, BinaryFileData>();
+        const erroredFiles = new Map<FileId, BinaryFileData>();
+
+        if (!documentId) {
+          for (const [id, fileData] of addedFiles) {
+            erroredFiles.set(id, fileData);
+          }
+          return { savedFiles, erroredFiles };
         }
 
-        const { savedFiles, erroredFiles } = await saveFilesToFirebase({
-          prefix: `${FIREBASE_STORAGE_PREFIXES.collabFiles}/${roomId}`,
-          files: await encodeFilesForUpload({
-            files: addedFiles,
-            encryptionKey: roomKey,
-            maxBytes: FILE_UPLOAD_MAX_BYTES,
+        await Promise.all(
+          [...addedFiles].map(async ([id, fileData]) => {
+            try {
+              const url = await uploadImageToBlob(documentId, fileData);
+              // Swap the in-memory (and thus persisted) dataURL to the compact
+              // public URL so the scene JSON stays small and reloads/shares can
+              // fetch the image directly.
+              const updated = {
+                ...fileData,
+                dataURL: url as BinaryFileData["dataURL"],
+              };
+              this.excalidrawAPI.addFiles([updated]);
+              savedFiles.set(id, updated);
+            } catch (error) {
+              console.error("Failed to upload whiteboard image to blob:", error);
+              erroredFiles.set(id, fileData);
+            }
           }),
-        });
+        );
 
-        return {
-          savedFiles: savedFiles.reduce(
-            (acc: Map<FileId, BinaryFileData>, id) => {
-              const fileData = addedFiles.get(id);
-              if (fileData) {
-                acc.set(id, fileData);
-              }
-              return acc;
-            },
-            new Map(),
-          ),
-          erroredFiles: erroredFiles.reduce(
-            (acc: Map<FileId, BinaryFileData>, id) => {
-              const fileData = addedFiles.get(id);
-              if (fileData) {
-                acc.set(id, fileData);
-              }
-              return acc;
-            },
-            new Map(),
-          ),
-        };
+        return { savedFiles, erroredFiles };
       },
     });
     this.excalidrawAPI = props.excalidrawAPI;
