@@ -41,6 +41,7 @@ import { SAVE_TO_LOCAL_STORAGE_TIMEOUT, STORAGE_KEYS } from "../app_constants";
 
 import { FileManager } from "./FileManager";
 import { Locker } from "./Locker";
+import { getAppStateStorageKey, getElementsStorageKey } from "./localStorage";
 import { updateBrowserStateVersion } from "./tabSync";
 
 const filesStore = createStore("files-db", "files-store");
@@ -80,11 +81,11 @@ const saveDataStateToLocalStorage = (
     }
 
     localStorage.setItem(
-      STORAGE_KEYS.LOCAL_STORAGE_ELEMENTS,
+      getElementsStorageKey(),
       JSON.stringify(clearElementsForLocalStorage(elements)),
     );
     localStorage.setItem(
-      STORAGE_KEYS.LOCAL_STORAGE_APP_STATE,
+      getAppStateStorageKey(),
       JSON.stringify(_appState),
     );
     updateBrowserStateVersion(STORAGE_KEYS.VERSION_DATA_STATE);

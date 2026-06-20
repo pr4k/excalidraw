@@ -72,6 +72,39 @@ const generateRoomId = async () => {
   return bytesToHexString(buffer);
 };
 
+// base64url (no padding) — matches the JWK `k` format used for room keys
+// (see getCriptoKey/getCollaborationLinkData) and the [a-zA-Z0-9_-]+ link regex.
+const bytesToBase64url = (bytes: Uint8Array) => {
+  let binary = "";
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return window
+    .btoa(binary)
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/, "");
+};
+
+/**
+ * Derive a deterministic collaboration room from a stable document id so that
+ * every client opening the same `documentId` joins the SAME Socket.IO room and
+ * syncs in real time (instead of each generating a random room and silently
+ * overwriting each other's scene via autosave).
+ *
+ * - roomId = documentId (already matches the [a-zA-Z0-9_-]+ room-link charset).
+ * - roomKey = base64url(SHA-256("owise-room:" + documentId)[0:16]) — a 22-char
+ *   128-bit AES-GCM JWK `k` value, the same shape generateEncryptionKey() emits.
+ */
+export const deriveCollaborationLinkData = async (documentId: string) => {
+  const digest = await window.crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(`owise-room:${documentId}`),
+  );
+  const roomKey = bytesToBase64url(new Uint8Array(digest).slice(0, 16));
+  return { roomId: documentId, roomKey };
+};
+
 export type EncryptedData = {
   data: ArrayBuffer;
   iv: Uint8Array;

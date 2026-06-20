@@ -119,6 +119,8 @@ export interface CollabAPI {
   setUsername: CollabInstance["setUsername"];
   getUsername: CollabInstance["getUsername"];
   getActiveRoomLink: CollabInstance["getActiveRoomLink"];
+  isPrimaryWriter: CollabInstance["isPrimaryWriter"];
+  isSyncInitialized: CollabInstance["isSyncInitialized"];
   setCollabError: CollabInstance["setErrorDialog"];
 }
 
@@ -233,6 +235,8 @@ class Collab extends PureComponent<CollabProps, CollabState> {
       setUsername: this.setUsername,
       getUsername: this.getUsername,
       getActiveRoomLink: this.getActiveRoomLink,
+      isPrimaryWriter: this.isPrimaryWriter,
+      isSyncInitialized: this.isSyncInitialized,
       setCollabError: this.setErrorDialog,
     };
 
@@ -275,6 +279,40 @@ class Collab extends PureComponent<CollabProps, CollabState> {
   }
 
   isCollaborating = () => appJotaiStore.get(isCollaboratingAtom)!;
+
+  /**
+   * Elects a single client in the room to own the REST autosave snapshot, so
+   * that N collaborators don't each PUT a (near-identical, reconciled) scene
+   * and race on the backend record. The client with the lowest socket id is
+   * the writer; when not collaborating, this client is the sole writer.
+   */
+  isPrimaryWriter = () => {
+    // Outside a collaborative room this tab is the sole writer.
+    if (!this.isCollaborating()) {
+      return true;
+    }
+    // In a room but our socket has dropped (or hasn't connected): we may be
+    // stale relative to connected peers, so we must NOT persist — otherwise a
+    // backgrounded/disconnected tab clobbers newer data written elsewhere. We
+    // resume writing only once reconnected.
+    if (!this.portal.socket?.id) {
+      return false;
+    }
+    // Deterministic election: lowest socket id in the room persists, so peers
+    // don't race on the same backend record.
+    const selfId = this.portal.socket.id;
+    for (const id of this.collaborators.keys()) {
+      if (id < selfId) {
+        return false;
+      }
+    }
+    return true;
+  };
+
+  // True once the room's initial scene has been received/reconciled (SCENE_INIT
+  // or the alone-in-room fallback). Autosave waits for this so a freshly joined
+  // tab can't push its pre-reconcile local scene over peers' newer data.
+  isSyncInitialized = () => this.portal.socketInitialized;
 
   private setIsCollaborating = (isCollaborating: boolean) => {
     appJotaiStore.set(isCollaboratingAtom, isCollaborating);

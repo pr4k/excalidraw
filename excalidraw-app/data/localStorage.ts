@@ -9,6 +9,34 @@ import type { AppState } from "@excalidraw/excalidraw/types";
 
 import { STORAGE_KEYS } from "../app_constants";
 
+// Per-board localStorage keys. When the app is opened for a specific document
+// (a note's whiteboard / a shared sketch, via `?documentId=`), its canvas is
+// cached under a documentId-scoped key so distinct boards never share — and so
+// can never bleed into — a single cache. Without this, opening board B while
+// board A sits in another tab would surface A's drawing (both wrote the same
+// global "excalidraw" key). Falls back to the global keys for plain
+// (no-documentId) excalidraw usage.
+const getActiveDocumentId = (): string | null => {
+  if (typeof window === "undefined") {
+    return null;
+  }
+  return (window as any).currentDocumentId || null;
+};
+
+export const getElementsStorageKey = () => {
+  const id = getActiveDocumentId();
+  return id
+    ? `${STORAGE_KEYS.LOCAL_STORAGE_ELEMENTS}:${id}`
+    : STORAGE_KEYS.LOCAL_STORAGE_ELEMENTS;
+};
+
+export const getAppStateStorageKey = () => {
+  const id = getActiveDocumentId();
+  return id
+    ? `${STORAGE_KEYS.LOCAL_STORAGE_APP_STATE}:${id}`
+    : STORAGE_KEYS.LOCAL_STORAGE_APP_STATE;
+};
+
 export const saveUsernameToLocalStorage = (username: string) => {
   try {
     localStorage.setItem(
@@ -40,8 +68,8 @@ export const importFromLocalStorage = () => {
   let savedState = null;
 
   try {
-    savedElements = localStorage.getItem(STORAGE_KEYS.LOCAL_STORAGE_ELEMENTS);
-    savedState = localStorage.getItem(STORAGE_KEYS.LOCAL_STORAGE_APP_STATE);
+    savedElements = localStorage.getItem(getElementsStorageKey());
+    savedState = localStorage.getItem(getAppStateStorageKey());
   } catch (error: any) {
     // Unable to access localStorage
     console.error(error);
@@ -76,7 +104,7 @@ export const importFromLocalStorage = () => {
 
 export const getElementsStorageSize = () => {
   try {
-    const elements = localStorage.getItem(STORAGE_KEYS.LOCAL_STORAGE_ELEMENTS);
+    const elements = localStorage.getItem(getElementsStorageKey());
     const elementsSize = elements?.length || 0;
     return elementsSize;
   } catch (error: any) {
@@ -87,7 +115,7 @@ export const getElementsStorageSize = () => {
 
 export const getTotalStorageSize = () => {
   try {
-    const appState = localStorage.getItem(STORAGE_KEYS.LOCAL_STORAGE_APP_STATE);
+    const appState = localStorage.getItem(getAppStateStorageKey());
     const collab = localStorage.getItem(STORAGE_KEYS.LOCAL_STORAGE_COLLAB);
 
     const appStateSize = appState?.length || 0;

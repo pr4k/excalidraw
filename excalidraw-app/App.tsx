@@ -111,6 +111,7 @@ import {
   saveSceneToAPI,
   buildOrganisewiseAPIUrl,
   generateCollaborationLinkData,
+  deriveCollaborationLinkData,
   getCollaborationLink,
 } from "./data";
 
@@ -237,6 +238,11 @@ const initializeScene = async (opts: {
   const autoSaveParam = searchParams.get("autoSave") || searchParams.get("auto_save");
   const autoSaveEnabled = autoSaveParam !== null ? autoSaveParam === "true" : !!documentId;
 
+  // Publish the documentId before any local read/write so the localStorage
+  // helpers scope the canvas cache to THIS board (no cross-board bleed). The
+  // React tree also sets this later, but the initial scene load happens first.
+  (window as any).currentDocumentId = documentId ?? null;
+
   const localDataState = importFromLocalStorage();
 
   // Get initial collaboration link data
@@ -261,7 +267,13 @@ const initializeScene = async (opts: {
   // If collaboration mode is requested, generate collaboration data and update URL
   if (collaborationMode && !roomLinkData && opts.collabAPI) {
     try {
-      const newCollabData = await generateCollaborationLinkData();
+      // Derive a deterministic room from documentId so that every client
+      // opening the same sketch joins the SAME room (no divergent rooms ->
+      // no last-write-wins data loss). Fall back to a random room only when
+      // there's no documentId to anchor the session to.
+      const newCollabData = documentId
+        ? await deriveCollaborationLinkData(documentId)
+        : await generateCollaborationLinkData();
       const collabLink = getCollaborationLink(newCollabData);
       
       // Preserve document ID and other parameters when updating URL for collaboration
@@ -415,7 +427,19 @@ const ExcalidrawWrapper = () => {
   const [errorMessage, setErrorMessage] = useState("");
   const [currentDocumentId, setCurrentDocumentId] = useState<string | null>(null);
   const [autoSaveEnabled, setAutoSaveEnabled] = useState<boolean>(false);
-  const isCollabDisabled = isRunningInIframe();
+  // Stock Excalidraw disables collaboration whenever it runs in an iframe (a safe
+  // default for excalidraw.com embeds). Our OrganiseWise integration embeds the
+  // editor in an iframe ON PURPOSE and needs live peer-to-peer collaboration, so
+  // we re-enable it when the host opts in explicitly via `?collaborationMode=true`
+  // (which the note whiteboard tab and the /s/:id full-screen view both pass).
+  const collabExplicitlyEnabled = (() => {
+    const params = new URLSearchParams(window.location.search);
+    return (
+      params.get("collaborationMode") === "true" ||
+      params.get("collaboration_mode") === "true"
+    );
+  })();
+  const isCollabDisabled = isRunningInIframe() && !collabExplicitlyEnabled;
 
   const { editorTheme, appTheme, setAppTheme } = useHandleAppTheme();
 
@@ -776,6 +800,29 @@ const ExcalidrawWrapper = () => {
         condition: !!(documentId && autoSaveEnabled)
       });
       
+      // A backgrounded tab must not persist: an old board left open in another
+      // tab would otherwise keep autosaving its stale scene and clobber newer
+      // data written by the active tab.
+      if (typeof document !== 'undefined' && document.hidden) {
+        console.log('⏭️ Auto-save skipped: tab is hidden');
+        return;
+      }
+
+      // Don't persist before the room's initial scene has been reconciled — a
+      // freshly (re)joined tab would otherwise push its pre-reconcile local
+      // scene over peers' newer data.
+      if (collabAPI?.isCollaborating() && !collabAPI.isSyncInitialized()) {
+        console.log('⏭️ Auto-save skipped: room not yet synced');
+        return;
+      }
+
+      // In a live room, only the elected primary writer persists the snapshot,
+      // so collaborators don't race on the same backend record.
+      if (collabAPI && !collabAPI.isPrimaryWriter()) {
+        console.log('⏭️ Auto-save skipped: not the primary writer in this room');
+        return;
+      }
+
       if (documentId && autoSaveEnabled) {
         try {
           console.log('🔄 Auto-saving to API...', { documentId, elementsCount: elements.length });
@@ -804,7 +851,7 @@ const ExcalidrawWrapper = () => {
         });
       }
     }, 2000), // 2 second debounce
-    [autoSaveEnabled, currentDocumentId, excalidrawAPI] // Dependencies that should trigger recreation
+    [autoSaveEnabled, currentDocumentId, excalidrawAPI, collabAPI] // Dependencies that should trigger recreation
   );
 
   const onChange = (
